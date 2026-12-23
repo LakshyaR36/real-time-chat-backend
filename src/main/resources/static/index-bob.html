@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bob - Chat Test Client</title>
+
+    <script src="https://unpkg.com/@stomp/stompjs@7.1.1/bundles/stomp.umd.min.js"></script>
+
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 850px;
+            margin: 30px auto;
+            padding: 0 16px;
+        }
+
+        input, button {
+            padding: 10px;
+            margin: 5px 0;
+        }
+
+        input {
+            box-sizing: border-box;
+            width: 100%;
+        }
+
+        button {
+            cursor: pointer;
+        }
+
+        #messages {
+            border: 1px solid #ccc;
+            padding: 12px;
+            min-height: 180px;
+        }
+
+        .message {
+            padding: 8px;
+            border-bottom: 1px solid #eee;
+            overflow-wrap: anywhere;
+        }
+
+        #status {
+            font-weight: bold;
+        }
+    </style>
+</head>
+
+<body>
+<h1>Bob — Chat Client</h1>
+
+<label for="token">eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI1IiwiaWF0IjoxNzk2NzM0OTA0LCJleHAiOjE3OTY3MzU4MDR9.9OfabGvNpkzyENdIZvCE8SJq9E7qPF7Fvq7Rro9TjjA</label>
+<input
+        id="token"
+        type="password"
+        placeholder="Paste Bob's JWT access token"
+>
+
+<label for="conversationId">Conversation ID</label>
+<input id="conversationId" type="number" value="12">
+
+<button onclick="connect()">Connect</button>
+<button onclick="disconnect()">Disconnect</button>
+
+<p>Connection: <span id="status">Disconnected</span></p>
+
+<h2>Send a message</h2>
+<input id="content" type="text" placeholder="Type a message...">
+<button onclick="sendMessage()">Send</button>
+
+<h2>Incoming and outgoing messages</h2>
+<div id="messages"></div>
+
+<h2>Presence updates</h2>
+<div id="presence"></div>
+
+<h2>Delivery and read receipts</h2>
+<div id="receipts"></div>
+
+<h2>Errors</h2>
+<div id="errors"></div>
+
+<script>
+    let stompClient = null;
+
+    function log(containerId, text) {
+        const container = document.getElementById(containerId);
+        const item = document.createElement("div");
+
+        item.className = "message";
+        item.textContent = text;
+
+        container.prepend(item);
+    }
+
+    function getConversationId() {
+        const id = Number(
+            document.getElementById("conversationId").value
+        );
+
+        if (!Number.isInteger(id) || id <= 0) {
+            throw new Error("Enter a valid conversation ID.");
+        }
+
+        return id;
+    }
+
+    function connect() {
+        if (stompClient && stompClient.active) {
+            log("errors", "Already connected or connecting.");
+            return;
+        }
+
+        const token = document.getElementById("token").value.trim();
+
+        if (!token) {
+            alert("Paste Bob's JWT access token first.");
+            return;
+        }
+
+        let conversationId;
+
+        try {
+            conversationId = getConversationId();
+        } catch (error) {
+            alert(error.message);
+            return;
+        }
+
+        stompClient = new StompJs.Client({
+            brokerURL: "ws://localhost:8001/ws",
+
+            connectHeaders: {
+                Authorization: "Bearer " + token
+            },
+
+            reconnectDelay: 0,
+
+            debug: function (message) {
+                console.log("[STOMP Bob]", message);
+            },
+
+            onConnect: function () {
+                document.getElementById("status").textContent =
+                    "Connected";
+
+                log("messages", "Connected to WebSocket.");
+
+                // 1. Subscribe to conversation messages.
+                stompClient.subscribe(
+                    "/topic/conversations/" + conversationId,
+                    function (frame) {
+                        const message = JSON.parse(frame.body);
+
+                        const item = document.createElement("div");
+                        item.className = "message";
+
+                        const text = document.createElement("div");
+
+                        text.textContent =
+                            "Message #" + message.id +
+                            " | Sender: " + message.senderId +
+                            " | " + message.content;
+
+                        item.appendChild(text);
+
+                        // 2. Delivery acknowledgement button.
+                        const deliveryButton =
+                            document.createElement("button");
+
+                        deliveryButton.textContent =
+                            "Acknowledge delivery";
+
+                        deliveryButton.onclick = function () {
+                            acknowledgeDelivery(message.id);
+                        };
+
+                        item.appendChild(deliveryButton);
+
+                        // 3. Read acknowledgement button.
+                        const readButton =
+                            document.createElement("button");
+
+                        readButton.textContent = "Mark as read";
+
+                        readButton.onclick = function () {
+                            acknowledgeRead(message.id);
+                        };
+
+                        item.appendChild(readButton);
+
+                        document.getElementById("messages")
+                            .prepend(item);
+                    }
+                );
+
+                // 4. Presence updates.
+                stompClient.subscribe(
+                    "/user/queue/presence",
+                    function (frame) {
+                        const event = JSON.parse(frame.body);
+
+                        log(
+                            "presence",
+                            "User #" + event.userId +
+                            " is " + event.status
+                        );
+                    }
+                );
+
+                // 5. Delivery receipts.
+                stompClient.subscribe(
+                    "/user/queue/delivery",
+                    function (frame) {
+                        const receipt = JSON.parse(frame.body);
+
+                        log(
+                            "receipts",
+                            "DELIVERY | Message #" +
+                            receipt.messageId +
+                            " | Recipient: " + receipt.recipientId +
+                            " | Status: " + receipt.status +
+                            " | Delivered at: " + receipt.deliveredAt
+                        );
+                    }
+                );
+
+                // 6. Read receipts.
+                stompClient.subscribe(
+                    "/user/queue/read-receipts",
+                    function (frame) {
+                        const receipt = JSON.parse(frame.body);
+
+                        log(
+                            "receipts",
+                            "READ | Message #" + receipt.messageId +
+                            " | Recipient: " + receipt.recipientId +
+                            " | Status: " + receipt.status +
+                            " | Read at: " + receipt.readAt
+                        );
+                    }
+                );
+
+                // 7. WebSocket errors.
+                stompClient.subscribe(
+                    "/user/queue/errors",
+                    function (frame) {
+                        log("errors", frame.body);
+                    }
+                );
+                // 7. Subscribe to notification events.
+stompClient.subscribe(
+    "/user/queue/notifications",
+    function (frame) {
+        const notification = JSON.parse(frame.body);
+
+        log(
+            "messages",
+            "NEW NOTIFICATION | ID: " + notification.id +
+            " | Message: " + notification.messageId +
+            " | Type: " + notification.type +
+            " | Read: " + notification.readAt
+        );
+    }
+);
+            },
+
+            onStompError: function (frame) {
+                document.getElementById("status").textContent =
+                    "STOMP error";
+
+                log(
+                    "errors",
+                    frame.headers.message ||
+                    frame.body ||
+                    "STOMP error"
+                );
+            },
+
+            onWebSocketError: function (event) {
+                document.getElementById("status").textContent =
+                    "WebSocket error";
+
+                console.error("[Bob] WebSocket error", event);
+
+                log(
+                    "errors",
+                    "WebSocket connection error. Check server and console."
+                );
+            },
+
+            onWebSocketClose: function () {
+                document.getElementById("status").textContent =
+                    "Disconnected";
+            }
+        });
+
+        stompClient.activate();
+    }
+
+    function sendMessage() {
+        if (!stompClient || !stompClient.connected) {
+            alert("Connect first.");
+            return;
+        }
+
+        const content = document.getElementById("content").value.trim();
+
+        if (!content) {
+            alert("Enter a message.");
+            return;
+        }
+
+        let conversationId;
+
+        try {
+            conversationId = getConversationId();
+        } catch (error) {
+            alert(error.message);
+            return;
+        }
+
+        stompClient.publish({
+            destination:
+                "/app/conversations/" + conversationId + "/messages",
+
+            body: JSON.stringify({
+                content: content
+            })
+        });
+
+        document.getElementById("content").value = "";
+    }
+
+    function acknowledgeDelivery(messageId) {
+        if (!stompClient || !stompClient.connected) {
+            alert("Connect first.");
+            return;
+        }
+
+        stompClient.publish({
+            destination: "/app/messages/" + messageId + "/delivered",
+            body: "{}"
+        });
+
+        log(
+            "receipts",
+            "Sent delivery acknowledgement for message #" + messageId
+        );
+    }
+
+    function acknowledgeRead(messageId) {
+    console.log("STOMP client:", stompClient);
+    console.log("Client active:", stompClient?.active);
+    console.log("Client connected:", stompClient?.connected);
+        if (!stompClient || !stompClient.connected) {
+            alert("Connect first.");
+            return;
+        }
+
+        stompClient.publish({
+            destination: "/app/messages/" + messageId + "/read",
+            body: "{}"
+        });
+
+        log(
+            "receipts",
+            "Sent read acknowledgement for message #" + messageId
+        );
+    }
+
+    async function disconnect() {
+        if (stompClient) {
+            await stompClient.deactivate();
+            stompClient = null;
+        }
+
+        document.getElementById("status").textContent = "Disconnected";
+    }
+</script>
+</body>
+</html>

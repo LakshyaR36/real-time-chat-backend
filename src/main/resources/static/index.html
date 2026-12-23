@@ -1,0 +1,373 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Alice - Chat Test Client</title>
+
+    <script src="https://unpkg.com/@stomp/stompjs@7.1.1/bundles/stomp.umd.min.js"></script>
+
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 850px;
+            margin: 30px auto;
+            padding: 0 16px;
+        }
+
+        input, button {
+            padding: 10px;
+            margin: 5px 0;
+        }
+
+        input {
+            box-sizing: border-box;
+            width: 100%;
+        }
+
+        button {
+            cursor: pointer;
+        }
+
+        #messages, #receipts, #presence, #errors {
+            border: 1px solid #ccc;
+            padding: 12px;
+            min-height: 100px;
+        }
+
+        .message {
+            padding: 8px;
+            border-bottom: 1px solid #eee;
+            overflow-wrap: anywhere;
+        }
+
+        #status {
+            font-weight: bold;
+        }
+    </style>
+</head>
+
+<body>
+
+<h1>Alice — Chat Client</h1>
+
+<label for="token">JWT Access Token</label>
+<input
+        id="token"
+        type="password"
+        placeholder="Paste Alice's JWT access token"
+>
+
+<label for="conversationId">Conversation ID</label>
+<input id="conversationId" type="number" value="12">
+
+<button onclick="connect()">Connect</button>
+<button onclick="disconnect()">Disconnect</button>
+
+<p>Connection: <span id="status">Disconnected</span></p>
+
+<h2>Send a message</h2>
+<input id="content" type="text" placeholder="Type a message...">
+<button onclick="sendMessage()">Send</button>
+
+<h2>Chat messages</h2>
+<div id="messages"></div>
+
+<h2>Delivery and Read Receipts</h2>
+<div id="receipts"></div>
+
+<h2>Presence updates</h2>
+<div id="presence"></div>
+
+<h2>Errors</h2>
+<div id="errors"></div>
+
+<script>
+
+    let stompClient = null;
+    let heartbeatInterval = null;
+
+    function log(containerId, text) {
+        const container = document.getElementById(containerId);
+        const item = document.createElement("div");
+
+        item.className = "message";
+        item.textContent = text;
+
+        container.prepend(item);
+    }
+
+    function getConversationId() {
+        const id = Number(
+            document.getElementById("conversationId").value
+        );
+
+        if (!Number.isInteger(id) || id <= 0) {
+            throw new Error("Enter a valid conversation ID.");
+        }
+
+        return id;
+    }
+
+    // ---------------- HEARTBEAT ----------------
+
+    function startHeartbeat() {
+
+        // Prevent duplicate intervals.
+        stopHeartbeat();
+
+        // Send first heartbeat immediately.
+        sendHeartbeat();
+
+        // Send heartbeat every 20 seconds.
+        heartbeatInterval = setInterval(() => {
+            sendHeartbeat();
+        }, 20000);
+    }
+
+    function sendHeartbeat() {
+
+        if (!stompClient || !stompClient.connected) {
+            return;
+        }
+
+        stompClient.publish({
+            destination: "/app/presence/heartbeat",
+            body: ""
+        });
+
+        console.log("[Alice] Heartbeat sent");
+    }
+
+    function stopHeartbeat() {
+
+        if (heartbeatInterval !== null) {
+            clearInterval(heartbeatInterval);
+            heartbeatInterval = null;
+        }
+    }
+
+    // ---------------- CONNECT ----------------
+
+    function connect() {
+
+        if (stompClient && stompClient.active) {
+            log("errors", "Already connected or connecting.");
+            return;
+        }
+
+        const token = document.getElementById("token").value.trim();
+
+        if (!token) {
+            alert("Paste Alice's JWT access token first.");
+            return;
+        }
+
+        let conversationId;
+
+        try {
+            conversationId = getConversationId();
+        } catch (error) {
+            alert(error.message);
+            return;
+        }
+
+        stompClient = new StompJs.Client({
+
+            brokerURL: "ws://localhost:8001/ws",
+
+            connectHeaders: {
+                Authorization: "Bearer " + token
+            },
+
+            reconnectDelay: 0,
+
+            debug: function (message) {
+                console.log("[STOMP Alice]", message);
+            },
+
+            onConnect: function () {
+
+                document.getElementById("status").textContent =
+                    "Connected";
+
+                log("messages", "Connected to WebSocket.");
+
+                // START HEARTBEAT AFTER SUCCESSFUL CONNECTION.
+                startHeartbeat();
+
+                // 1. Conversation messages.
+                stompClient.subscribe(
+                    "/topic/conversations/" + conversationId,
+                    function (frame) {
+
+                        const message = JSON.parse(frame.body);
+
+                        log(
+                            "messages",
+                            "Message #" + message.id +
+                            " | Sender: " + message.senderId +
+                            " | " + message.content
+                        );
+                    }
+                );
+
+                // 2. Delivery receipts.
+                stompClient.subscribe(
+                    "/user/queue/delivery",
+                    function (frame) {
+
+                        const receipt = JSON.parse(frame.body);
+
+                        log(
+                            "receipts",
+                            "DELIVERY RECEIPT | Message #" +
+                            receipt.messageId +
+                            " | Recipient: " + receipt.recipientId +
+                            " | Status: " + receipt.status +
+                            " | Delivered at: " + receipt.deliveredAt
+                        );
+                    }
+                );
+
+                // 3. Read receipts.
+                stompClient.subscribe(
+                    "/user/queue/read-receipts",
+                    function (frame) {
+
+                        const receipt = JSON.parse(frame.body);
+
+                        log(
+                            "receipts",
+                            "READ RECEIPT | Message #" +
+                            receipt.messageId +
+                            " | Recipient: " + receipt.recipientId +
+                            " | Status: " + receipt.status +
+                            " | Read at: " + receipt.readAt
+                        );
+                    }
+                );
+
+                // 4. Presence updates.
+                stompClient.subscribe(
+                    "/user/queue/presence",
+                    function (frame) {
+
+                        const event = JSON.parse(frame.body);
+
+                        log(
+                            "presence",
+                            "User #" + event.userId +
+                            " is " + event.status
+                        );
+                    }
+                );
+
+                // 5. WebSocket errors.
+                stompClient.subscribe(
+                    "/user/queue/errors",
+                    function (frame) {
+                        log("errors", frame.body);
+                    }
+                );
+            },
+
+            onStompError: function (frame) {
+
+                stopHeartbeat();
+
+                document.getElementById("status").textContent =
+                    "STOMP error";
+
+                log(
+                    "errors",
+                    frame.headers.message ||
+                    frame.body ||
+                    "STOMP error"
+                );
+            },
+
+            onWebSocketError: function (event) {
+
+                document.getElementById("status").textContent =
+                    "WebSocket error";
+
+                console.error("[Alice] WebSocket error", event);
+
+                log(
+                    "errors",
+                    "WebSocket connection error. Check server and console."
+                );
+            },
+
+            onWebSocketClose: function () {
+
+                stopHeartbeat();
+
+                document.getElementById("status").textContent =
+                    "Disconnected";
+            }
+        });
+
+        stompClient.activate();
+    }
+
+    // ---------------- SEND MESSAGE ----------------
+
+    function sendMessage() {
+
+        if (!stompClient || !stompClient.connected) {
+            alert("Connect first.");
+            return;
+        }
+
+        const content =
+            document.getElementById("content").value.trim();
+
+        if (!content) {
+            alert("Enter a message.");
+            return;
+        }
+
+        let conversationId;
+
+        try {
+            conversationId = getConversationId();
+        } catch (error) {
+            alert(error.message);
+            return;
+        }
+
+        stompClient.publish({
+
+            destination:
+                "/app/conversations/" + conversationId + "/messages",
+
+            body: JSON.stringify({
+                content: content
+            })
+        });
+
+        document.getElementById("content").value = "";
+    }
+
+    // ---------------- DISCONNECT ----------------
+
+    async function disconnect() {
+
+        stopHeartbeat();
+
+        if (stompClient) {
+            await stompClient.deactivate();
+            stompClient = null;
+        }
+
+        document.getElementById("status").textContent =
+            "Disconnected";
+    }
+
+</script>
+
+</body>
+</html>

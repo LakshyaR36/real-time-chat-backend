@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <title>STOMP Chat Test - Charlie</title>
+</head>
+
+<body>
+
+<h2>STOMP WebSocket Chat Test - Charlie</h2>
+
+<button onclick="connect()">Connect STOMP</button>
+<button onclick="sendMessage()">Send Test Message</button>
+
+<pre id="output"></pre>
+
+<script src="https://cdn.jsdelivr.net/npm/@stomp/stompjs@7.1.1/bundles/stomp.umd.min.js"></script>
+
+<script>
+
+    const output = document.getElementById("output");
+
+    function log(message) {
+        output.textContent += message + "\n";
+    }
+
+    // Paste Charlie's FRESH access token here
+    const accessToken = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0IiwiaWF0IjoxNzkxMjY4NDkwLCJleHAiOjE3OTEyNjkzOTB9.dWu03-TzFxWKcGvoi9lo0mPyBDwaOkzHIZjndwUWYMg";
+
+    const client = new StompJs.Client({
+
+        brokerURL: "ws://localhost:8080/ws",
+
+        reconnectDelay: 0,
+
+        connectHeaders: {
+            Authorization: "Bearer " + accessToken
+        },
+
+        onConnect: () => {
+
+            log("STOMP CONNECTED");
+
+            // IMPORTANT:
+            // No automatic SUBSCRIBE here.
+            // Charlie is intentionally not subscribing
+            // because we want to test SEND authorization separately.
+
+        },
+
+        onStompError: frame => {
+            log("STOMP ERROR: " + frame.headers["message"]);
+            console.error(frame);
+        },
+
+        onWebSocketError: error => {
+            log("WEBSOCKET ERROR");
+            console.error(error);
+        },
+
+        onWebSocketClose: event => {
+            log(
+                "WEBSOCKET CLOSED: "
+                + event.code
+                + " "
+                + event.reason
+            );
+        }
+
+    });
+
+    function connect() {
+
+        client.activate();
+
+    }
+
+    function sendMessage() {
+
+        client.publish({
+
+            destination: "/app/conversations/12/messages",
+
+            body: JSON.stringify({
+                content: "Unauthorized message from Charlie"
+            })
+
+        });
+
+        log("SENT: Unauthorized message from Charlie");
+
+    }
+
+</script>
+
+</body>
+
+</html>
